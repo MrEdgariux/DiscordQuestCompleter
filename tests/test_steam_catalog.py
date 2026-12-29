@@ -19,25 +19,28 @@ class CatalogTests(unittest.TestCase):
         libraries.start()
         self.addCleanup(libraries.stop)
 
-    def manifest(self, app_id, name):
+    def manifest(self, app_id, name, install_dir=None):
         path = self.library / 'steamapps' / f'appmanifest_{app_id}.acf'
-        path.write_text(vdf.dumps({'AppState': {'appid': str(app_id), 'name': name}}, pretty=True), encoding='utf-8')
+        state = {'appid': str(app_id), 'name': name}
+        if install_dir is not None:
+            state['installdir'] = install_dir
+        path.write_text(vdf.dumps({'AppState': state}, pretty=True), encoding='utf-8')
 
     def test_exact_local_match_first(self):
         self.manifest(123, 'Example Adventure')
-        self.manifest(456, 'Example')
+        self.manifest(456, 'Example', 'ExampleFolder')
         with patch.object(catalog.requests, 'get') as request:
             matches = catalog.search_catalog('  eXample  ')
             request.assert_not_called()
         self.assertEqual(matches, [
-            catalog.CatalogEntry(456, 'Example', 'local manifest'),
-            catalog.CatalogEntry(123, 'Example Adventure', 'local manifest'),
+            catalog.CatalogEntry(456, 'Example', 'local manifest', self.library, 'ExampleFolder'),
+            catalog.CatalogEntry(123, 'Example Adventure', 'local manifest', self.library),
         ])
 
     def test_invalid_manifests_are_skipped(self):
         (self.library / 'steamapps' / 'appmanifest_9.acf').write_text('"AppState"\n{', encoding='utf-8')
         self.manifest(10, 'Example')
-        self.assertEqual(catalog.search_local_catalog('Example'), [catalog.CatalogEntry(10, 'Example', 'local manifest')])
+        self.assertEqual(catalog.search_local_catalog('Example'), [catalog.CatalogEntry(10, 'Example', 'local manifest', self.library)])
 
     def test_public_fallback_uses_encoded_query(self):
         with patch.object(catalog.requests, 'get') as request:

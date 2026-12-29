@@ -9,13 +9,14 @@ os.environ['KIVY_NO_ARGS'] = '1'
 
 import discord_quest_completer as main
 import dqc
+import steam_catalog
 
 
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.app = main.DiscordGameQuestCompletionApp()
         self.app.game_threads = {}
         self.app.show_error = Mock()
@@ -28,6 +29,8 @@ class LaunchTests(unittest.TestCase):
         self.source.write_bytes(b'dummy executable')
         for patcher in (
             patch.object(main, 'common_folder_addr', str(self.root)),
+            patch.object(main, 'find_library_folders', return_value=[]),
+            patch.object(steam_catalog, 'find_library_folders', return_value=[]),
             patch.object(main, 'resource_path', return_value=str(self.source)),
         ):
             patcher.start()
@@ -103,7 +106,7 @@ class LaunchTests(unittest.TestCase):
     def test_steam_login_failure(self):
         self.app.layout.ids['addr_input'].text = ''
         self.app.layout.ids['name_input'].text = 'Example'
-        with patch.object(main.requests, 'get') as request:
+        with patch.object(steam_catalog.requests, 'get') as request:
             request.return_value.json.return_value = {'items': [{'id': 123, 'name': 'Example'}]}
             with patch.object(main, 'SteamClient') as steam:
                 client = steam.return_value
@@ -117,7 +120,7 @@ class LaunchTests(unittest.TestCase):
     def test_steam_product_info_timeout(self):
         self.app.layout.ids['addr_input'].text = ''
         self.app.layout.ids['name_input'].text = 'Example'
-        with patch.object(main.requests, 'get') as request:
+        with patch.object(steam_catalog.requests, 'get') as request:
             request.return_value.json.return_value = {'items': [{'id': 123, 'name': 'Example'}]}
             with patch.object(main, 'SteamClient') as steam:
                 client = steam.return_value
@@ -127,6 +130,37 @@ class LaunchTests(unittest.TestCase):
                 client.disconnect.assert_called_once()
         self.app.show_error.assert_called_once_with('Steam did not respond in time. Please try again later.')
         self.assertEqual(list(self.root.iterdir()), [self.source])
+
+    def test_local_game_uses_manifest_library_and_install_dir(self):
+        library = self.root / 'Secondary Library'
+        apps = library / 'steamapps'
+        apps.mkdir(parents=True)
+        (apps / 'appmanifest_123.acf').write_text(
+            '"AppState"\n{\n"appid" "123"\n"name" "Example"\n"installdir" "ActualFolder"\n}\n',
+            encoding='utf-8',
+        )
+        with patch.object(steam_catalog, 'find_library_folders', return_value=[library]):
+            with patch.object(steam_catalog.requests, 'get') as request:
+                with patch.object(main, 'SteamClient') as steam:
+                    client = steam.return_value
+                    client.anonymous_login.return_value = main.EResult.OK
+                    client.get_product_info.return_value = {'apps': {123: {'config': {
+                        'installdir': 'DefaultFolder', 'launch': {'0': {'executable': 'game.exe'}},
+                    }}}}
+                    result = main.get_game_path_by_name('Example')
+                    request.assert_not_called()
+        self.assertEqual(Path(result['full_path']), apps / 'common' / 'ActualFolder' / 'game.exe')
+
+    def test_relative_address_finds_secondary_library(self):
+        primary = self.root / 'Primary'
+        secondary = self.root / 'Secondary'
+        target = secondary / 'steamapps' / 'common' / 'Example' / 'game.exe'
+        target.parent.mkdir(parents=True)
+        target.touch()
+        with patch.object(main, 'find_library_folders', return_value=[primary, secondary]):
+            self.assertEqual(main.resolve_manual_address('Example/game.exe'), target)
+            self.assertEqual(main.resolve_manual_address('Other/game.exe'),
+                             primary / 'steamapps' / 'common' / 'Other' / 'game.exe')
 
     def test_existing_original_restored(self):
         target = self.root / 'game.exe'

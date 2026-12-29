@@ -18,11 +18,14 @@ from pathlib import Path
 from gevent import Timeout
 from steam.client import SteamClient
 from steam.enums import EResult
-import shutil, os, subprocess, threading, requests, sys
+import shutil, os, subprocess, threading, sys
 import ast
 import math
 import operator
 import uuid
+
+from steam_catalog import search_catalog
+from steam_libraries import find_library_folders
 
 def resource_path(relative):
     if hasattr(sys, '_MEIPASS'):
@@ -31,6 +34,22 @@ def resource_path(relative):
 
 
 common_folder_addr = r'C:\Program Files (x86)\Steam\steamapps\common'
+
+
+def steam_common_folders():
+    return [library / 'steamapps' / 'common' for library in find_library_folders()] or [Path(common_folder_addr)]
+
+
+def resolve_manual_address(address):
+    path = Path(address)
+    if path.is_absolute():
+        return path.resolve()
+    folders = steam_common_folders()
+    for folder in folders:
+        candidate = folder / path
+        if candidate.is_file():
+            return candidate.resolve()
+    return (folders[0] / path).resolve()
 
 app_kv = \
 '''
@@ -167,19 +186,13 @@ def restore_files(target, backup, created_dirs):
         remove_created_dirs(created_dirs)
 
 def get_game_path_by_name(game_query):
-    # --- STEP 1: Find the AppID using the Store API ---
-    search_url = f'https://store.steampowered.com/api/storesearch/?term={game_query}&l=english&cc=US'
-    response = requests.get(search_url, timeout=15)
-    response.raise_for_status()
-    search_resp = response.json()
-    
-    if not search_resp.get('items') :
+    matches = search_catalog(game_query)
+    if not matches:
         return
 
-    # Grab the top result
-    game_data = search_resp['items'][0]
-    app_id = game_data['id']
-    official_name = game_data['name']
+    game_data = matches[0]
+    app_id = game_data.app_id
+    official_name = game_data.name
 
     # --- STEP 2: Connect to Steam for internal metadata ---
     client = SteamClient()
@@ -196,7 +209,7 @@ def get_game_path_by_name(game_query):
         app_config = product_info['apps'][app_id].get('config', {})
         
         # Get the folder name
-        install_dir = app_config.get('installdir', official_name)
+        install_dir = game_data.install_dir or app_config.get('installdir', official_name)
         
         # Get the executable relative path
         launch_data = app_config.get('launch', {})
@@ -209,7 +222,9 @@ def get_game_path_by_name(game_query):
 
         # --- STEP 3: Construct Path ---
         # Note: We use the relative path provided by Steam (e.g., bin/game.exe)
-        full_path = os.path.join(common_folder_addr, install_dir, exe_rel_path)
+        common_folder = (game_data.library / 'steamapps' / 'common'
+                         if game_data.library else steam_common_folders()[0])
+        full_path = os.path.join(common_folder, install_dir, exe_rel_path)
         
         return {
             'official_name': official_name,
@@ -270,7 +285,7 @@ class DiscordGameQuestCompletionApp(App) :
                 raise FileNotFoundError('The required dqc.exe file is missing.')
 
             if address:
-                target = Path(common_folder_addr, address).resolve()
+                target = resolve_manual_address(address)
             else:
                 result = get_game_path_by_name(name)
                 if not result:

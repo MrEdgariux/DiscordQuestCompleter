@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+from pathlib import Path
 
 import requests
 import vdf
@@ -14,6 +15,8 @@ class CatalogEntry:
     app_id: int
     name: str
     source: str
+    library: Path | None = None
+    install_dir: str | None = None
 
 
 def search_local_catalog(query):
@@ -27,10 +30,14 @@ def search_local_catalog(query):
                     continue
                 app_id = int(state['appid'])
                 name = state['name']
+                install_dir = state.get('installdir')
             except (OSError, UnicodeError, SyntaxError, KeyError, TypeError, ValueError):
                 continue
             if app_id > 0 and isinstance(name, str) and query.casefold() in name.casefold():
-                matches.setdefault(app_id, CatalogEntry(app_id, name, 'local manifest'))
+                matches.setdefault(app_id, CatalogEntry(
+                    app_id, name, 'local manifest', library,
+                    install_dir if isinstance(install_dir, str) and install_dir.strip() else None,
+                ))
     return sorted(matches.values(), key=lambda entry: (entry.name.casefold() != query.casefold(), entry.name.casefold()))
 
 
