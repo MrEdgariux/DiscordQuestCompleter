@@ -13,6 +13,10 @@ Also, make sure you have steam installed on your system. This program may work w
 
 Run `python steam_libraries.py` from a Python environment with `vdf` installed to list the local Steam installation and available library roots. The utility checks Windows registry entries and standard installation directories, then reads Steam's library configuration. It performs local, read-only discovery.
 
+## Running regression tests
+
+From the repository root, run `python -m unittest discover -v` in the project's Python environment.
+
 ## How to use it?
 
 **This only works on windows and I cannot guarantee the working of this program for other Operating Systems. Keep that in mind as you read ahead.**
