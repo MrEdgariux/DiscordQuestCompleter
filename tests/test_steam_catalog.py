@@ -30,12 +30,24 @@ class CatalogTests(unittest.TestCase):
         self.manifest(123, 'Example Adventure')
         self.manifest(456, 'Example', 'ExampleFolder')
         with patch.object(catalog.requests, 'get') as request:
+            request.return_value.json.return_value = {'items': [
+                {'id': 456, 'name': 'Example'},
+                {'id': 789, 'name': 'Example Online'},
+            ]}
             matches = catalog.search_catalog('  eXample  ')
-            request.assert_not_called()
+            request.assert_called_once()
         self.assertEqual(matches, [
             catalog.CatalogEntry(456, 'Example', 'local manifest', self.library, 'ExampleFolder'),
             catalog.CatalogEntry(123, 'Example Adventure', 'local manifest', self.library),
+            catalog.CatalogEntry(789, 'Example Online', 'public store'),
         ])
+
+    def test_local_matches_available_when_public_store_unavailable(self):
+        self.manifest(123, 'Example')
+        with patch.object(catalog.requests, 'get', side_effect=requests.Timeout):
+            self.assertEqual(catalog.search_catalog('Example'), [
+                catalog.CatalogEntry(123, 'Example', 'local manifest', self.library),
+            ])
 
     def test_invalid_manifests_are_skipped(self):
         (self.library / 'steamapps' / 'appmanifest_9.acf').write_text('"AppState"\n{', encoding='utf-8')

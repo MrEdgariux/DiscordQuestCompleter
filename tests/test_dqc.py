@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_empty_fields(self):
         self.app.layout.ids['addr_input'].text = '  '
-        with patch.object(main, 'get_game_path_by_name') as lookup:
+        with patch.object(main, 'search_catalog') as lookup:
             self.app.launch()
             lookup.assert_not_called()
         self.app.show_error.assert_called_once()
@@ -95,13 +95,57 @@ class LaunchTests(unittest.TestCase):
         target = self.root / 'game.exe'
         self.app.layout.ids['addr_input'].text = ''
         self.app.layout.ids['name_input'].text = 'Example'
-        with patch.object(main, 'get_game_path_by_name', return_value={'full_path': str(target)}) as lookup:
+        entry = steam_catalog.CatalogEntry(123, 'Example', 'public store')
+        with patch.object(main, 'search_catalog', return_value=[entry]) as search, patch.object(main, 'get_game_path', return_value={'full_path': str(target)}) as lookup:
             with patch.object(main.subprocess, 'run') as run:
                 self.app.launch()
                 self.finish()
-        lookup.assert_called_once_with('Example')
+        search.assert_called_once_with('Example')
+        lookup.assert_called_once_with(entry)
         run.assert_called_once_with([str(target), '5000'], check=True)
         self.app.show_error.assert_not_called()
+
+    def test_ambiguous_search_launches_only_selected_app(self):
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Exodus'
+        matches = [steam_catalog.CatalogEntry(101, 'Exodus', 'public store'),
+                   steam_catalog.CatalogEntry(202, 'Metro Exodus', 'public store')]
+        target = self.root / 'selected.exe'
+        with patch.object(main, 'search_catalog', return_value=matches) as search, \
+             patch.object(main, 'get_game_path', return_value={'full_path': str(target)}) as lookup, \
+             patch.object(main.Popup, 'open', autospec=True) as opened, \
+             patch.object(main.Popup, 'dismiss', autospec=True), \
+             patch.object(main.subprocess, 'run') as run:
+            self.app.launch()
+            lookup.assert_not_called()
+            run.assert_not_called()
+            popup = opened.call_args.args[0]
+            buttons = [widget for widget in popup.content.walk() if isinstance(widget, main.Button)]
+            selected = next(button for button in buttons if 'App ID 202' in button.text)
+            selected.dispatch('on_release')
+            self.finish()
+            lookup.assert_called_once_with(matches[1])
+            search.assert_called_once_with('Exodus')
+            run.assert_called_once_with([str(target), '5000'], check=True)
+        self.app.show_error.assert_not_called()
+
+    def test_cancel_game_selection_does_not_launch(self):
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Exodus'
+        matches = [steam_catalog.CatalogEntry(101, 'Exodus', 'public store'),
+                   steam_catalog.CatalogEntry(202, 'Metro Exodus', 'public store')]
+        with patch.object(main, 'search_catalog', return_value=matches), \
+             patch.object(main, 'get_game_path') as lookup, \
+             patch.object(main.Popup, 'open', autospec=True) as opened, \
+             patch.object(main.Popup, 'dismiss', autospec=True) as dismissed:
+            self.app.launch()
+            popup = opened.call_args.args[0]
+            cancel = next(widget for widget in popup.content.walk()
+                          if isinstance(widget, main.Button) and widget.text == 'Cancel')
+            cancel.dispatch('on_release')
+            dismissed.assert_called_once_with(popup)
+            lookup.assert_not_called()
+        self.assertFalse(self.app.game_threads)
 
     def test_steam_login_failure(self):
         self.app.layout.ids['addr_input'].text = ''
@@ -142,11 +186,11 @@ class LaunchTests(unittest.TestCase):
         with patch.object(steam_catalog, 'find_library_folders', return_value=[library]):
             with patch.object(steam_catalog.requests, 'get') as request:
                 with patch.object(main, 'SteamClient') as steam:
-                    request.return_value.json.return_value = {'data': {'123': {'config': {
+                    request.return_value.json.side_effect = [{'items': []}, {'data': {'123': {'config': {
                         'installdir': 'DefaultFolder', 'launch': {'0': {'executable': 'game.exe'}},
-                    }}}}
+                    }}}}]
                     result = main.get_game_path_by_name('Example')
-                    request.assert_called_once_with('https://api.steamcmd.net/v1/info/123', timeout=15)
+                    request.assert_called_with('https://api.steamcmd.net/v1/info/123', timeout=15)
                     steam.assert_not_called()
         self.assertEqual(Path(result['full_path']), apps / 'common' / 'ActualFolder' / 'game.exe')
 

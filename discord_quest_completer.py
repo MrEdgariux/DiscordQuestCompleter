@@ -11,8 +11,12 @@ from kivy.lang.builder import Builder
 
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.scrollview import ScrollView
 from kivy.clock import Clock
 from kivy.logger import Logger
+from kivy.metrics import dp
 
 from pathlib import Path, PureWindowsPath
 from gevent import Timeout
@@ -242,8 +246,12 @@ def get_game_path_by_name(game_query):
     matches = search_catalog(game_query)
     if not matches:
         return
+    if len(matches) > 1:
+        raise ValueError('Multiple games matched. Select a Steam app ID first.')
+    return get_game_path(matches[0])
 
-    game = matches[0]
+
+def get_game_path(game):
     try:
         config = get_public_steam_config(game.app_id)
     except (requests.RequestException, ValueError) as error:
@@ -293,6 +301,44 @@ class DiscordGameQuestCompletionApp(App) :
             size_hint=(None, None),
         ).open()
 
+    def show_game_selection(self, matches, duration, source):
+        content = BoxLayout(orientation='vertical', spacing=dp(8), padding=dp(8))
+        content.add_widget(Label(text='Select the game you meant to launch.', size_hint_y=None, height=dp(32)))
+        scroll = ScrollView(do_scroll_x=False)
+        options = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(5))
+        options.bind(minimum_height=options.setter('height'))
+        scroll.add_widget(options)
+        content.add_widget(scroll)
+        popup = Popup(title='Choose a Steam game', content=content, size_hint=(0.9, 0.85))
+
+        def select_game(game):
+            popup.dismiss()
+            self.launch_selected_game(game, duration, source)
+
+        for game in matches:
+            location = 'Local library' if game.library else 'Steam store'
+            button = Button(
+                text=f'{game.name}\nApp ID {game.app_id}  |  {location}',
+                size_hint_y=None, height=dp(64), halign='left', valign='middle',
+                padding=(dp(10), dp(6)),
+            )
+            button.bind(size=lambda widget, size: setattr(widget, 'text_size', size))
+            button.bind(on_release=lambda widget, entry=game: select_game(entry))
+            options.add_widget(button)
+
+        cancel = Button(text='Cancel', size_hint_y=None, height=dp(40))
+        cancel.bind(on_release=lambda widget: popup.dismiss())
+        content.add_widget(cancel)
+        popup.open()
+
+    def launch_selected_game(self, game, duration, source):
+        try:
+            result = get_game_path(game)
+            self.launch_target(Path(result['full_path']).resolve(), duration, source)
+        except Exception as error:
+            Logger.exception('Launch: Could not start selected game')
+            self.show_error(str(error))
+
     def _launch_app(self, command, created_dirs, found_addr, backup):
         try:
             try:
@@ -319,50 +365,55 @@ class DiscordGameQuestCompletionApp(App) :
 
             if address:
                 target = resolve_manual_address(address)
+                self.launch_target(target, duration, source)
             else:
-                result = get_game_path_by_name(name)
-                if not result:
+                matches = search_catalog(name)
+                if not matches:
                     raise ValueError(f'Could not find "{name}" in the Steam database.')
-                target = Path(result['full_path']).resolve()
-
-            if target.suffix.lower() != '.exe' or target.is_dir():
-                raise ValueError('Enter a valid executable (.exe) address.')
-            if target.exists() and target.samefile(source):
-                raise ValueError('Choose an executable address other than dqc.exe.')
-
-            self.game_threads = {
-                path: thread for path, thread in self.game_threads.items()
-                if thread.is_alive()
-            }
-            if target in self.game_threads:
-                raise ValueError('This executable is already running.')
-
-            created_dirs = mkdir_track(target.parent)
-            backup = None
-            prepared = False
-            try:
-                if target.exists():
-                    candidate = target.with_name(f'{target.stem}.{uuid.uuid4().hex}.backup.exe')
-                    target.rename(candidate)
-                    backup = candidate
-                prepared = True
-                shutil.copy(source, target)
-                command = [str(target), str(duration)]
-                thread = threading.Thread(
-                    target=self._launch_app,
-                    args=(command, created_dirs, target, backup),
-                )
-                thread.start()
-                self.game_threads[target] = thread
-            except Exception:
-                if prepared:
-                    restore_files(target, backup, created_dirs)
+                if len(matches) == 1:
+                    self.launch_selected_game(matches[0], duration, source)
                 else:
-                    remove_created_dirs(created_dirs)
-                raise
+                    self.show_game_selection(matches, duration, source)
         except Exception as error:
             Logger.exception('Launch: Could not start game process')
             self.show_error(str(error))
+
+    def launch_target(self, target, duration, source):
+        if target.suffix.lower() != '.exe' or target.is_dir():
+            raise ValueError('Enter a valid executable (.exe) address.')
+        if target.exists() and target.samefile(source):
+            raise ValueError('Choose an executable address other than dqc.exe.')
+
+        self.game_threads = {
+            path: thread for path, thread in self.game_threads.items()
+            if thread.is_alive()
+        }
+        if target in self.game_threads:
+            raise ValueError('This executable is already running.')
+
+        created_dirs = mkdir_track(target.parent)
+        backup = None
+        prepared = False
+        try:
+            if target.exists():
+                candidate = target.with_name(f'{target.stem}.{uuid.uuid4().hex}.backup.exe')
+                target.rename(candidate)
+                backup = candidate
+            prepared = True
+            shutil.copy(source, target)
+            command = [str(target), str(duration)]
+            thread = threading.Thread(
+                target=self._launch_app,
+                args=(command, created_dirs, target, backup),
+            )
+            thread.start()
+            self.game_threads[target] = thread
+        except Exception:
+            if prepared:
+                restore_files(target, backup, created_dirs)
+            else:
+                remove_created_dirs(created_dirs)
+            raise
     
     def on_stop(self) :
         print('Joining all threads back to main thread...')

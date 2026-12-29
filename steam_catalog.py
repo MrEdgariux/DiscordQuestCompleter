@@ -64,11 +64,22 @@ def search_public_catalog(query):
 
 
 def search_catalog(query):
-    """Search locally first, falling back to Steam's public store catalog."""
+    """Combine local and public matches, retaining local installation details."""
     query = query.strip()
     if not query:
         raise ValueError('Enter a game name to search for.')
-    return search_local_catalog(query) or search_public_catalog(query)
+    local_entries = search_local_catalog(query)
+    try:
+        public_entries = search_public_catalog(query)
+    except (requests.RequestException, ValueError):
+        if not local_entries:
+            raise
+        return local_entries
+
+    matches = {entry.app_id: entry for entry in local_entries}
+    for entry in public_entries:
+        matches.setdefault(entry.app_id, entry)
+    return sorted(matches.values(), key=lambda entry: entry.name.casefold() != query.casefold())
 
 
 def main():
