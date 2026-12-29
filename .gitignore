@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+/dqc.exe
+.pytest_cache/
+.env
+.env.*
