@@ -61,33 +61,32 @@ AnchorLayout:
 '''
 
 def get_timedelta_str(dto) :
-    hours, remainder = divmod(dto.total_seconds(), 3600)
+    hours, remainder = divmod(max(0, dto.total_seconds()), 3600)
     minutes, seconds = divmod(remainder, 60)
-    return (f'{hours} hours ' if hours > 0 else '') + (f'{minutes} mins ' if minutes > 0 else '') + (f'{round(seconds, 2)} secs' if seconds > 0 else '')
+    return ((f'{int(hours)} hours ' if hours > 0 else '') + (f'{int(minutes)} mins ' if minutes > 0 else '') + (f'{round(seconds, 2)} secs' if seconds > 0 else '')).strip() or '0 secs'
 
 class dqcApp(App) :
-    def on_start(self) :
-        self.wait_time = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
-        # Window.set_title(sys.argv[0])
-        return
-    
     def build(self) :
         self.wait_time = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+        if self.wait_time <= 0:
+            raise ValueError('Duration must be positive.')
         self.layout = Builder.load_string(progress_bar_kv)
         self.progress_label = self.layout.ids['progress_label']
         self.time_label = self.layout.ids['time_label']
         self.progress_bar = self.layout.ids['progress_bar']
         self.progress_bar.max = self.wait_time
         
-        self.start_time = time.time()
+        self.start_time = time.monotonic()
+        self.progress_bar.value = 0
+        self.update_loading_bar(0)
         
         Clock.schedule_interval(self.update_loading_bar, 0.5)
-        Clock.schedule_once(lambda dt: Window.close(), (self.wait_time / 1000) + 1)
+        Clock.schedule_once(lambda dt: self.stop(), (self.wait_time / 1000) + 1)
         return self.layout
     
     def update_loading_bar(self, dt) :
-        progress_ms = (time.time() - self.start_time) * 1000
-        progress_percentage = p if (p := round((progress_ms / self.wait_time) * 100, 2)) <= 100 else 100
+        progress_ms = min(self.wait_time, (time.monotonic() - self.start_time) * 1000)
+        progress_percentage = round((progress_ms / self.wait_time) * 100, 2)
         self.progress_bar.value = progress_ms
         self.progress_label.text = f'{progress_percentage}%'
         self.time_label.text = f'({get_timedelta_str(datetime.timedelta(milliseconds = (self.wait_time - progress_ms)))} left)'

@@ -11,15 +11,21 @@ from kivy.lang.builder import Builder
 
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
+from kivy.clock import Clock
+from kivy.logger import Logger
 
 from pathlib import Path
 from steam.client import SteamClient
 import shutil, os, subprocess, threading, requests, sys
+import ast
+import math
+import operator
+import uuid
 
 def resource_path(relative):
     if hasattr(sys, '_MEIPASS'):
         return os.path.join(sys._MEIPASS, relative)
-    return os.path.join(os.path.abspath('.'), relative)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), relative)
 
 
 common_folder_addr = r'C:\Program Files (x86)\Steam\steamapps\common'
@@ -89,22 +95,81 @@ AnchorLayout:
 def mkdir_track(path):
     p = Path(path)
     created = []
-
-    for parent in reversed(p.parents) :
-        if not parent.exists() :
-            created.append(parent)
-
-    if not p.exists() :
-        created.append(p)
-
-    p.mkdir(parents = True, exist_ok = True)
-
+    try:
+        for directory in [*reversed(p.parents), p]:
+            if directory.is_dir():
+                continue
+            try:
+                directory.mkdir()
+                created.append(directory)
+            except FileExistsError:
+                if not directory.is_dir():
+                    raise
+    except OSError:
+        remove_created_dirs(created)
+        raise
     return created
+
+
+def remove_created_dirs(created):
+    for directory in reversed(created):
+        try:
+            directory.rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            Logger.warning(f'Cleanup: Could not remove directory {directory}')
+
+
+def parse_duration(value):
+    if not value.strip():
+        return 990000
+
+    operations = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+    }
+
+    def evaluate(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in operations:
+            return operations[type(node.op)](evaluate(node.left), evaluate(node.right))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            return -value if isinstance(node.op, ast.USub) else value
+        raise ValueError('Enter a number of seconds or a simple arithmetic expression.')
+
+    try:
+        if len(value) > 100:
+            raise ValueError()
+        seconds = evaluate(ast.parse(value.strip(), mode='eval').body)
+        milliseconds = seconds * 1000
+        if not math.isfinite(milliseconds) or milliseconds < 1:
+            raise ValueError()
+        return int(milliseconds)
+    except (SyntaxError, ValueError, ArithmeticError, RecursionError):
+        raise ValueError('Enter a positive duration in seconds (for example, 300 or 5 * 60).') from None
+
+
+def restore_files(target, backup, created_dirs):
+    try:
+        target.unlink(missing_ok=True)
+        if backup is not None:
+            backup.rename(target)
+    finally:
+        remove_created_dirs(created_dirs)
 
 def get_game_path_by_name(game_query):
     # --- STEP 1: Find the AppID using the Store API ---
     search_url = f'https://store.steampowered.com/api/storesearch/?term={game_query}&l=english&cc=US'
-    search_resp = requests.get(search_url).json()
+    response = requests.get(search_url, timeout=15)
+    response.raise_for_status()
+    search_resp = response.json()
     
     if not search_resp.get('items') :
         return
@@ -158,7 +223,7 @@ class DiscordGameQuestCompletionApp(App) :
     def on_start(self) :
         Window.set_title('Discord Quest Completer')
         # Window.set_icon(resource_path('icon.png')) # uncomment when compiling to .exe
-        self.game_threads = []
+        self.game_threads = {}
         return
     
     def build(self) :
@@ -166,68 +231,88 @@ class DiscordGameQuestCompletionApp(App) :
         self.layout.ids['launch_btn'].bind(on_press = self.launch)
         return self.layout
     
-    def _launch_app(self, command, created_dirs, found_addr) :
-        subprocess.run(command)
-        if len(created_dirs) != 0 :
-            shutil.rmtree(created_dirs[0])
-        else :
-            # if this was a preinstalled game, this portion of the code deletes the fake .exe and renames the backed up original exe into the correct .exe name for the game.
-            dir_addr = os.path.dirname(found_addr)
-            os.remove(found_addr)
-            os.rename(os.path.join(dir_addr, 'old_game_file.exe'), found_addr)
-        return
-    
-    def launch(self, e = None) :
-        search_popup = Popup(
-            title = 'Searching...',
-            content = Label(text = 'Searching for the game in the steam database...'),
-            auto_dismiss = False
-        )
-        # search_popup.open()
-        
-        exe_info = {
-            'name': self.layout.ids['name_input'].text,
-            'addr': self.layout.ids['addr_input'].text,
-            'time': self.layout.ids['time_input'].text
-        }
-        
-        if exe_info['addr'] == '' :
-            found_result = get_game_path_by_name(exe_info['name'])
-            # search_popup.dismiss()
-            if found_result == None :
-                search_failed_popup = Popup(
-                    title = 'Search Failed',
-                    content = Label(
-                        text = f'The game -- {exe_info["name"]}, that you were searching for, could not be found in the steam DB. Click outside this dialog box to close it.',
-                        text_size = (350, 120),
-                    ),
-                    size = (400, 300),
-                    size_hint = (None, None)
+    def show_error(self, message):
+        Popup(
+            title='Launch Failed',
+            content=Label(text=message, text_size=(350, None), halign='center'),
+            size=(400, 300),
+            size_hint=(None, None),
+        ).open()
+
+    def _launch_app(self, command, created_dirs, found_addr, backup):
+        try:
+            try:
+                subprocess.run(command, check=True)
+            finally:
+                restore_files(found_addr, backup, created_dirs)
+        except (OSError, subprocess.SubprocessError) as error:
+            Logger.exception('Launch: Game process or cleanup failed')
+            message = str(error)
+            Clock.schedule_once(lambda dt: self.show_error(message))
+
+    def launch(self, e=None):
+        name = self.layout.ids['name_input'].text.strip()
+        address = self.layout.ids['addr_input'].text.strip()
+        if not name and not address:
+            self.show_error('Enter a game name or executable address.')
+            return
+
+        try:
+            duration = parse_duration(self.layout.ids['time_input'].text)
+            source = Path(resource_path('dqc.exe'))
+            if not source.is_file():
+                raise FileNotFoundError('The required dqc.exe file is missing.')
+
+            if address:
+                target = Path(common_folder_addr, address).resolve()
+            else:
+                result = get_game_path_by_name(name)
+                if not result:
+                    raise ValueError(f'Could not find "{name}" in the Steam database.')
+                target = Path(result['full_path']).resolve()
+
+            if target.suffix.lower() != '.exe' or target.is_dir():
+                raise ValueError('Enter a valid executable (.exe) address.')
+            if target.exists() and target.samefile(source):
+                raise ValueError('Choose an executable address other than dqc.exe.')
+
+            self.game_threads = {
+                path: thread for path, thread in self.game_threads.items()
+                if thread.is_alive()
+            }
+            if target in self.game_threads:
+                raise ValueError('This executable is already running.')
+
+            created_dirs = mkdir_track(target.parent)
+            backup = None
+            prepared = False
+            try:
+                if target.exists():
+                    candidate = target.with_name(f'{target.stem}.{uuid.uuid4().hex}.backup.exe')
+                    target.rename(candidate)
+                    backup = candidate
+                prepared = True
+                shutil.copy(source, target)
+                command = [str(target), str(duration)]
+                thread = threading.Thread(
+                    target=self._launch_app,
+                    args=(command, created_dirs, target, backup),
                 )
-                search_failed_popup.open()
-                return
-            found_addr = found_result['full_path']
-        else :
-            found_addr = os.path.join(common_folder_addr, exe_info['addr'])
-        dir_addr = os.path.dirname(found_addr)
-        
-        created_dirs = mkdir_track(dir_addr)
-        if len(created_dirs) == 0: os.rename(found_addr, os.path.join(dir_addr, 'old_game_file.exe')) # rename the currently existing exe to something else temporarily.
-        
-        # shutil.copy(resource_path('dqc.exe'), found_addr) # uncomment when compiling to .exe
-        shutil.copy('dqc.exe', found_addr) # found_addr = new_exe_addr # comment when compiling to .exe
-        command = f'"{found_addr}" {int(exe_info["time"]) * 1000}'
-        
-        t = threading.Thread(target = self._launch_app, args = (command, created_dirs, found_addr))
-        t.start()
-        
-        self.game_threads = [thread for thread in self.game_threads if thread.is_alive]
-        self.game_threads.append(t)
-        return
+                thread.start()
+                self.game_threads[target] = thread
+            except Exception:
+                if prepared:
+                    restore_files(target, backup, created_dirs)
+                else:
+                    remove_created_dirs(created_dirs)
+                raise
+        except Exception as error:
+            Logger.exception('Launch: Could not start game process')
+            self.show_error(str(error))
     
     def on_stop(self) :
         print('Joining all threads back to main thread...')
-        for thread in self.game_threads :
+        for thread in self.game_threads.values():
             thread.join()
         return
     

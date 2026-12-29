@@ -1,0 +1,168 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+os.environ['KIVY_NO_ARGS'] = '1'
+
+import discord_quest_completer as main
+import dqc
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.app = main.DiscordGameQuestCompletionApp()
+        self.app.game_threads = {}
+        self.app.show_error = Mock()
+        self.app.layout = SimpleNamespace(ids={
+            'name_input': SimpleNamespace(text=''),
+            'addr_input': SimpleNamespace(text='game.exe'),
+            'time_input': SimpleNamespace(text='5'),
+        })
+        self.source = self.root / 'dqc.exe'
+        self.source.write_bytes(b'dummy executable')
+        for patcher in (
+            patch.object(main, 'common_folder_addr', str(self.root)),
+            patch.object(main, 'resource_path', return_value=str(self.source)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def finish(self):
+        for thread in self.app.game_threads.values():
+            thread.join()
+
+    def test_empty_fields(self):
+        self.app.layout.ids['addr_input'].text = '  '
+        with patch.object(main, 'get_game_path_by_name') as lookup:
+            self.app.launch()
+            lookup.assert_not_called()
+        self.app.show_error.assert_called_once()
+        self.assertEqual(list(self.root.iterdir()), [self.source])
+
+    def test_duration(self):
+        for value, expected in [(' ', 990000), ('5', 5000), ('(3 * 60) + 20', 200000), ('0.5', 500)]:
+            self.assertEqual(main.parse_duration(value), expected)
+        for value in ['0', '-1', '1/0', 'bad', 'float("inf")', '2**1000']:
+            with self.assertRaises(ValueError):
+                main.parse_duration(value)
+
+    def test_invalid_duration_leaves_original(self):
+        target = self.root / 'game.exe'
+        target.write_bytes(b'original')
+        self.app.layout.ids['time_input'].text = 'oops'
+        self.app.launch()
+        self.assertEqual(target.read_bytes(), b'original')
+        self.app.show_error.assert_called_once()
+
+    def test_missing_executable_in_existing_directory(self):
+        target = self.root / 'game.exe'
+        with patch.object(main.subprocess, 'run') as run:
+            self.app.launch()
+            self.finish()
+            run.assert_called_once_with([str(target), '5000'], check=True)
+        self.assertFalse(target.exists())
+        self.app.show_error.assert_not_called()
+
+    def test_default_duration(self):
+        self.app.layout.ids['time_input'].text = ''
+        with patch.object(main.subprocess, 'run') as run:
+            self.app.launch()
+            self.finish()
+        run.assert_called_once_with([str(self.root / 'game.exe'), '990000'], check=True)
+
+    def test_duplicate_launch(self):
+        target = self.root / 'game.exe'
+        target.write_bytes(b'original')
+        running = Mock()
+        running.is_alive.return_value = True
+        self.app.game_threads[target] = running
+        with patch.object(main.shutil, 'copy') as copy:
+            self.app.launch()
+            copy.assert_not_called()
+        self.app.show_error.assert_called_once()
+        self.assertEqual(target.read_bytes(), b'original')
+
+    def test_name_only(self):
+        target = self.root / 'game.exe'
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Example'
+        with patch.object(main, 'get_game_path_by_name', return_value={'full_path': str(target)}) as lookup:
+            with patch.object(main.subprocess, 'run') as run:
+                self.app.launch()
+                self.finish()
+        lookup.assert_called_once_with('Example')
+        run.assert_called_once_with([str(target), '5000'], check=True)
+        self.app.show_error.assert_not_called()
+
+    def test_existing_original_restored(self):
+        target = self.root / 'game.exe'
+        target.write_bytes(b'original')
+        old = self.root / 'old_game_file.exe'
+        old.write_bytes(b'other')
+        with patch.object(main.subprocess, 'run') as run:
+            self.app.launch()
+            self.finish()
+            run.assert_called_once()
+        self.assertEqual(target.read_bytes(), b'original')
+        self.assertEqual(old.read_bytes(), b'other')
+        self.assertEqual(set(self.root.iterdir()), {target, old, self.source})
+        self.app.show_error.assert_not_called()
+
+    def test_failed_copy(self):
+        target = self.root / 'game.exe'
+        target.write_bytes(b'original')
+
+        def bad_copy(source, destination):
+            destination.write_bytes(b'partial')
+            raise OSError('copy failed')
+
+        with patch.object(main.shutil, 'copy', side_effect=bad_copy) as copy:
+            self.app.launch()
+            copy.assert_called_once()
+        self.assertEqual(target.read_bytes(), b'original')
+        self.app.show_error.assert_called_once()
+        self.assertEqual(set(self.root.iterdir()), {target, self.source})
+
+    def test_process_failure(self):
+        target = self.root / 'game.exe'
+        target.write_bytes(b'original')
+        with patch.object(main.subprocess, 'run', side_effect=OSError('launch failed')):
+            with patch.object(main.Clock, 'schedule_once') as notify:
+                self.app.launch()
+                self.finish()
+                notify.assert_called_once()
+        self.assertEqual(target.read_bytes(), b'original')
+
+    def test_preserve_other_files(self):
+        self.app.layout.ids['addr_input'].text = 'new/game.exe'
+
+        def run(*args, **kwargs):
+            (self.root / 'new' / 'unrelated.txt').write_text('keep')
+
+        with patch.object(main.subprocess, 'run', side_effect=run):
+            self.app.launch()
+            self.finish()
+        self.assertEqual((self.root / 'new' / 'unrelated.txt').read_text(), 'keep')
+        self.assertFalse((self.root / 'new' / 'game.exe').exists())
+
+    def test_timer_clamps(self):
+        app = dqc.dqcApp()
+        app.wait_time = 1000
+        app.start_time = 10
+        app.progress_bar = SimpleNamespace()
+        app.time_label = SimpleNamespace()
+        app.progress_label = SimpleNamespace()
+        with patch.object(dqc.time, 'monotonic', return_value=12):
+            app.update_loading_bar(0)
+        self.assertEqual(app.progress_bar.value, 1000)
+        self.assertEqual(app.time_label.text, '(0 secs left)')
+
+
+if __name__ == '__main__':
+    unittest.main()
