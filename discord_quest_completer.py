@@ -30,6 +30,9 @@ import uuid
 
 from steam_catalog import search_catalog
 from steam_libraries import find_library_folders
+from wiki_catalog import default_catalog, REFRESH_INTERVAL
+
+wiki_catalog = default_catalog()
 
 def resource_path(relative):
     if hasattr(sys, '_MEIPASS'):
@@ -259,9 +262,29 @@ def get_game_path(game):
         config = {}
     exe_rel_path = windows_executable(config)
     if not exe_rel_path:
-        config = get_steam_client_config(game.app_id)
+        folders = steam_common_folders()
+        installed = wiki_catalog.installed_paths(game.name, folders, game.install_dir)
+        if len(installed) > 1:
+            raise ValueError(f'Multiple installed executables match the wiki entry for {game.name}. Enter the intended executable address.')
+        if installed:
+            path = installed[0]
+            return {
+                'official_name': game.name,
+                'app_id': game.app_id,
+                'install_dir': path.parent.name,
+                'exe_rel_path': path.name,
+                'full_path': str(path),
+            }
+        try:
+            config = get_steam_client_config(game.app_id)
+        except RuntimeError as error:
+            if wiki_catalog.reported_paths(game.name):
+                raise ValueError(f'The community wiki lists an executable for {game.name}, but it was not found in your Steam libraries.') from error
+            raise
         exe_rel_path = windows_executable(config)
     if not exe_rel_path:
+        if wiki_catalog.reported_paths(game.name):
+            raise ValueError(f'The community wiki lists an executable for {game.name}, but it was not found in your Steam libraries.')
         raise ValueError(f'No Windows executable metadata found for {game.name}. Enter an executable address.')
 
     install_dir = game.install_dir or config.get('installdir') or game.name
@@ -286,7 +309,12 @@ class DiscordGameQuestCompletionApp(App) :
         Window.set_title('Discord Quest Completer')
         # Window.set_icon(resource_path('icon.png')) # uncomment when compiling to .exe
         self.game_threads = {}
+        self.refresh_wiki_catalog()
+        self.wiki_refresh_event = Clock.schedule_interval(self.refresh_wiki_catalog, REFRESH_INTERVAL)
         return
+
+    def refresh_wiki_catalog(self, dt=0):
+        threading.Thread(target=wiki_catalog.refresh, daemon=True).start()
     
     def build(self) :
         self.layout = Builder.load_string(app_kv)
@@ -416,6 +444,7 @@ class DiscordGameQuestCompletionApp(App) :
             raise
     
     def on_stop(self) :
+        self.wiki_refresh_event.cancel()
         print('Joining all threads back to main thread...')
         for thread in self.game_threads.values():
             thread.join()

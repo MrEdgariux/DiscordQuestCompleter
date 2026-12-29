@@ -32,6 +32,7 @@ class LaunchTests(unittest.TestCase):
             patch.object(main, 'find_library_folders', return_value=[]),
             patch.object(steam_catalog, 'find_library_folders', return_value=[]),
             patch.object(main, 'resource_path', return_value=str(self.source)),
+            patch.object(main, 'wiki_catalog', Mock(installed_paths=Mock(return_value=[]), reported_paths=Mock(return_value=()))),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -231,6 +232,27 @@ class LaunchTests(unittest.TestCase):
     def test_unsafe_metadata_paths_rejected(self):
         for path in ('../game.exe', 'C:/game.exe', '/game.exe', 'game.exe:stream', 'folder/../game.exe'):
             self.assertIsNone(main.windows_executable({'launch': {'0': {'executable': path}}}))
+
+    def test_wiki_existing_executable_used_before_anonymous_login(self):
+        game = steam_catalog.CatalogEntry(3230960, 'EXODUS', 'public store')
+        target = self.root / 'EXODUS Demo' / 'Exodus.exe'
+        target.parent.mkdir()
+        target.touch()
+        main.wiki_catalog.installed_paths.return_value = [target]
+        with patch.object(main, 'get_public_steam_config', return_value={}), \
+             patch.object(main, 'get_steam_client_config') as anonymous:
+            result = main.get_game_path(game)
+            self.assertEqual(Path(result['full_path']), target)
+            anonymous.assert_not_called()
+
+    def test_wiki_uninstalled_game_reports_missing_local_executable(self):
+        game = steam_catalog.CatalogEntry(3230960, 'EXODUS', 'public store')
+        main.wiki_catalog.reported_paths.return_value = ('EXODUS Demo\\Exodus.exe',)
+        with patch.object(main, 'get_public_steam_config', return_value={}), \
+             patch.object(main, 'get_steam_client_config', side_effect=RuntimeError('ServiceUnavailable')):
+            with self.assertRaisesRegex(ValueError, 'not found in your Steam libraries'):
+                main.get_game_path(game)
+        self.assertEqual(list(self.root.iterdir()), [self.source])
 
     def test_relative_address_finds_secondary_library(self):
         primary = self.root / 'Primary'

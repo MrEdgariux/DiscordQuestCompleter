@@ -17,6 +17,12 @@ Run `python steam_libraries.py` from a Python environment with `vdf` installed t
 
 Run `python steam_catalog.py "Game Name"` to search local Steam app manifests and the public Steam store catalog. It displays the matching names and Steam app IDs without requiring Steam login. Local results are still available if the public catalog cannot be reached.
 
+### Community wiki fallback
+
+When public Steam executable metadata is unavailable, the app checks the [DiscordQuests Game Path Index](https://www.reddit.com/r/DiscordQuests/wiki/game-index/) for an exact game name and verifies the reported executable exists within a detected Steam library. If multiple installed paths match, enter the intended address manually. Missing files are never created by this fallback. The list is checked at startup and every six hours while the app runs, with the last successful refresh cached locally. The provided `wiki_paths_seed.csv` snapshot supplies initial offline entries. Include this data file beside the script (or as bundled data when building an executable).
+
+Reddit may require authorized API access for automated refresh. If an authorized OAuth access token with wiki read access is available, set `DQC_REDDIT_ACCESS_TOKEN` in the environment. The app retains the last cached list or bundled snapshot when refresh is unavailable.
+
 ## Running regression tests
 
 From the repository root, run `python -m unittest discover -v` in the project's Python environment.
