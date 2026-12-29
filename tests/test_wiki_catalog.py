@@ -55,6 +55,8 @@ class WikiCatalogTests(unittest.TestCase):
         target.parent.mkdir(parents=True)
         with patch.object(wiki_catalog, 'fetch_wiki_entries', side_effect=requests.Timeout):
             self.assertEqual(self.catalog.installed_paths('EXODUS', [primary, secondary]), [])
+            self.assertEqual(self.catalog.paths_in_library('EXODUS', primary),
+                             [primary / 'EXODUS Demo' / 'Exodus.exe'])
             target.touch()
             self.assertEqual(self.catalog.installed_paths('EXODUS', [primary, secondary]), [target])
             self.assertEqual(self.catalog.installed_paths('Metro Exodus', [primary, secondary]), [])

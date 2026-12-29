@@ -263,11 +263,14 @@ def get_game_path(game):
     exe_rel_path = windows_executable(config)
     if not exe_rel_path:
         folders = steam_common_folders()
-        installed = wiki_catalog.installed_paths(game.name, folders, game.install_dir)
-        if len(installed) > 1:
-            raise ValueError(f'Multiple installed executables match the wiki entry for {game.name}. Enter the intended executable address.')
-        if installed:
-            path = installed[0]
+        common_folder = (game.library / 'steamapps' / 'common' if game.library else folders[0])
+        candidates = wiki_catalog.installed_paths(game.name, folders, game.install_dir)
+        if not candidates:
+            candidates = wiki_catalog.paths_in_library(game.name, common_folder)
+        if len(candidates) > 1:
+            raise ValueError(f'Multiple executable paths match the wiki entry for {game.name}. Enter the intended executable address.')
+        if candidates:
+            path = candidates[0]
             return {
                 'official_name': game.name,
                 'app_id': game.app_id,
@@ -275,16 +278,9 @@ def get_game_path(game):
                 'exe_rel_path': path.name,
                 'full_path': str(path),
             }
-        try:
-            config = get_steam_client_config(game.app_id)
-        except RuntimeError as error:
-            if wiki_catalog.reported_paths(game.name):
-                raise ValueError(f'The community wiki lists an executable for {game.name}, but it was not found in your Steam libraries.') from error
-            raise
+        config = get_steam_client_config(game.app_id)
         exe_rel_path = windows_executable(config)
     if not exe_rel_path:
-        if wiki_catalog.reported_paths(game.name):
-            raise ValueError(f'The community wiki lists an executable for {game.name}, but it was not found in your Steam libraries.')
         raise ValueError(f'No Windows executable metadata found for {game.name}. Enter an executable address.')
 
     install_dir = game.install_dir or config.get('installdir') or game.name

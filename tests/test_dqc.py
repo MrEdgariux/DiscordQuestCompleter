@@ -10,6 +10,7 @@ os.environ['KIVY_NO_ARGS'] = '1'
 import discord_quest_completer as main
 import dqc
 import steam_catalog
+import wiki_catalog
 
 
 class LaunchTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class LaunchTests(unittest.TestCase):
             patch.object(main, 'find_library_folders', return_value=[]),
             patch.object(steam_catalog, 'find_library_folders', return_value=[]),
             patch.object(main, 'resource_path', return_value=str(self.source)),
-            patch.object(main, 'wiki_catalog', Mock(installed_paths=Mock(return_value=[]), reported_paths=Mock(return_value=()))),
+            patch.object(main, 'wiki_catalog', Mock(installed_paths=Mock(return_value=[]), paths_in_library=Mock(return_value=[]))),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -245,13 +246,31 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(Path(result['full_path']), target)
             anonymous.assert_not_called()
 
-    def test_wiki_uninstalled_game_reports_missing_local_executable(self):
+    def test_wiki_uninstalled_game_creates_and_cleans_up_executable(self):
         game = steam_catalog.CatalogEntry(3230960, 'EXODUS', 'public store')
-        main.wiki_catalog.reported_paths.return_value = ('EXODUS Demo\\Exodus.exe',)
+        target = self.root / 'EXODUS Demo' / 'Exodus.exe'
+        seed = Path(main.__file__).with_name('wiki_paths_seed.csv')
+        catalog = wiki_catalog.WikiCatalog(self.root / 'wiki-cache.json', seed)
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'EXODUS'
+
+        def verify_launch(command, check):
+            self.assertEqual(command, [str(target), '5000'])
+            self.assertTrue(check)
+            self.assertEqual(target.read_bytes(), self.source.read_bytes())
+
         with patch.object(main, 'get_public_steam_config', return_value={}), \
-             patch.object(main, 'get_steam_client_config', side_effect=RuntimeError('ServiceUnavailable')):
-            with self.assertRaisesRegex(ValueError, 'not found in your Steam libraries'):
-                main.get_game_path(game)
+             patch.object(main, 'get_steam_client_config') as anonymous, \
+             patch.object(main, 'search_catalog', return_value=[game]), \
+             patch.object(main, 'wiki_catalog', catalog), \
+             patch.object(wiki_catalog, 'fetch_wiki_entries', side_effect=main.requests.Timeout), \
+             patch.object(main.subprocess, 'run', side_effect=verify_launch) as run:
+            self.assertFalse(target.exists())
+            self.app.launch()
+            self.finish()
+            run.assert_called_once()
+            anonymous.assert_not_called()
+        self.app.show_error.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [self.source])
 
     def test_relative_address_finds_secondary_library(self):

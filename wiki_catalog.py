@@ -1,4 +1,4 @@
-"""Read-only community path catalog for locating existing local executables."""
+"""Read-only community path catalog for resolving executable paths."""
 
 import csv
 import json
@@ -136,25 +136,35 @@ class WikiCatalog:
         self.refresh()
         return tuple(self.entries.get(title_key(title), ()))
 
-    def installed_paths(self, title, common_folders, install_dir=None):
+    def paths_in_library(self, title, common_folder, install_dir=None):
         candidates = []
+        root = common_folder.resolve()
+        locations = [root]
+        if install_dir:
+            locations.append(root / install_dir)
         for raw_path in self.reported_paths(title):
             relative = wiki_relative_path(raw_path)
             if not relative:
                 continue
             parts = PureWindowsPath(relative).parts
-            for folder in common_folders:
-                root = folder.resolve()
-                locations = [root]
-                if install_dir:
-                    locations.append(root / install_dir)
-                for location in locations:
-                    try:
-                        path = location.joinpath(*parts).resolve()
-                        if path.is_relative_to(root) and path.is_file() and path not in candidates:
-                            candidates.append(path)
-                    except (OSError, RuntimeError, ValueError):
-                        continue
+            for location in locations:
+                try:
+                    path = location.joinpath(*parts).resolve()
+                    if path.is_relative_to(root) and path not in candidates:
+                        candidates.append(path)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        return candidates
+
+    def installed_paths(self, title, common_folders, install_dir=None):
+        candidates = []
+        for folder in common_folders:
+            for path in self.paths_in_library(title, folder, install_dir):
+                try:
+                    if path.is_file() and path not in candidates:
+                        candidates.append(path)
+                except OSError:
+                    continue
         return candidates
 
 
