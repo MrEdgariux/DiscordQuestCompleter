@@ -100,6 +100,34 @@ class LaunchTests(unittest.TestCase):
         run.assert_called_once_with([str(target), '5000'], check=True)
         self.app.show_error.assert_not_called()
 
+    def test_steam_login_failure(self):
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Example'
+        with patch.object(main.requests, 'get') as request:
+            request.return_value.json.return_value = {'items': [{'id': 123, 'name': 'Example'}]}
+            with patch.object(main, 'SteamClient') as steam:
+                client = steam.return_value
+                client.anonymous_login.return_value = main.EResult.Fail
+                self.app.launch()
+                client.get_product_info.assert_not_called()
+                client.disconnect.assert_called_once()
+        self.app.show_error.assert_called_once_with('Steam connection failed (Fail). Please try again later.')
+        self.assertEqual(list(self.root.iterdir()), [self.source])
+
+    def test_steam_product_info_timeout(self):
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Example'
+        with patch.object(main.requests, 'get') as request:
+            request.return_value.json.return_value = {'items': [{'id': 123, 'name': 'Example'}]}
+            with patch.object(main, 'SteamClient') as steam:
+                client = steam.return_value
+                client.anonymous_login.return_value = main.EResult.OK
+                client.get_product_info.side_effect = main.Timeout(15)
+                self.app.launch()
+                client.disconnect.assert_called_once()
+        self.app.show_error.assert_called_once_with('Steam did not respond in time. Please try again later.')
+        self.assertEqual(list(self.root.iterdir()), [self.source])
+
     def test_existing_original_restored(self):
         target = self.root / 'game.exe'
         target.write_bytes(b'original')

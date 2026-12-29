@@ -15,7 +15,9 @@ from kivy.clock import Clock
 from kivy.logger import Logger
 
 from pathlib import Path
+from gevent import Timeout
 from steam.client import SteamClient
+from steam.enums import EResult
 import shutil, os, subprocess, threading, requests, sys
 import ast
 import math
@@ -183,7 +185,9 @@ def get_game_path_by_name(game_query):
     client = SteamClient()
     
     try:
-        client.anonymous_login()
+        login_result = client.anonymous_login()
+        if login_result != EResult.OK:
+            raise RuntimeError(f'Steam connection failed ({login_result.name}). Please try again later.')
         product_info = client.get_product_info(apps = [app_id])
         
         if not product_info or 'apps' not in product_info:
@@ -214,6 +218,8 @@ def get_game_path_by_name(game_query):
             'exe_rel_path': exe_rel_path,
             'full_path': full_path
         }
+    except Timeout:
+        raise RuntimeError('Steam did not respond in time. Please try again later.') from None
     finally :
         client.disconnect()
     return
