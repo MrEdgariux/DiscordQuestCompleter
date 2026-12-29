@@ -9,6 +9,10 @@ The code/files within the repo itself are only for viewing purposes incase someo
 
 Also, make sure you have steam installed on your system. This program may work without it, but theres no guarantee of it.
 
+## Standalone Steam library discovery
+
+Run `python steam_libraries.py` from a Python environment with `vdf` installed to list the local Steam installation and available library roots. The utility checks Windows registry entries and standard installation directories, then reads Steam's library configuration. It performs local, read-only discovery.
+
 ## How to use it?
 
 **This only works on windows and I cannot guarantee the working of this program for other Operating Systems. Keep that in mind as you read ahead.**
