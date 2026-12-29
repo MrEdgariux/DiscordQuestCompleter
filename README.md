@@ -13,6 +13,8 @@ Also, make sure you have steam installed on your system. This program may work w
 
 Run `python steam_libraries.py` from a Python environment with `vdf` installed to list the local Steam installation and available library roots. The utility checks Windows registry entries and standard installation directories, then reads Steam's library configuration. It performs local, read-only discovery.
 
+Run `python steam_catalog.py "Game Name"` to search local Steam app manifests and, when there are no local matches, the public Steam store catalog. It displays the matching names and Steam app IDs without requiring Steam login.
+
 ## Running regression tests
 
 From the repository root, run `python -m unittest discover -v` in the project's Python environment.
