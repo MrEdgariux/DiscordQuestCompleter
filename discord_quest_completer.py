@@ -14,11 +14,11 @@ from kivy.uix.popup import Popup
 from kivy.clock import Clock
 from kivy.logger import Logger
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from gevent import Timeout
 from steam.client import SteamClient
 from steam.enums import EResult
-import shutil, os, subprocess, threading, sys
+import shutil, os, subprocess, threading, sys, requests
 import ast
 import math
 import operator
@@ -185,59 +185,92 @@ def restore_files(target, backup, created_dirs):
     finally:
         remove_created_dirs(created_dirs)
 
+def get_steam_client_config(app_id):
+    client = SteamClient()
+    try:
+        login_result = client.anonymous_login()
+        if login_result != EResult.OK:
+            raise RuntimeError(f'Steam connection failed ({login_result.name}). Please try again later.')
+        product_info = client.get_product_info(apps=[app_id]) or {}
+        return product_info.get('apps', {}).get(app_id, {}).get('config', {})
+    except Timeout:
+        raise RuntimeError('Steam did not respond in time. Please try again later.') from None
+    finally:
+        client.disconnect()
+
+
+def get_public_steam_config(app_id):
+    response = requests.get(f'https://api.steamcmd.net/v1/info/{app_id}', timeout=15)
+    response.raise_for_status()
+    data = response.json()
+    try:
+        config = data['data'][str(app_id)]['config']
+    except (KeyError, TypeError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def windows_executable(config):
+    launch_data = config.get('launch', {})
+    if not isinstance(launch_data, dict):
+        return None
+    candidates = []
+    for launch in launch_data.values():
+        if not isinstance(launch, dict):
+            continue
+        platform = launch.get('config', {})
+        os_list = platform.get('oslist', '') if isinstance(platform, dict) else ''
+        exe = launch.get('executable')
+        if not isinstance(os_list, str) or (os_list and 'windows' not in os_list.lower().split(',')):
+            continue
+        if safe_relative_path(exe) and PureWindowsPath(exe).suffix.lower() == '.exe':
+            candidates.append((launch.get('type') != 'default', exe))
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def safe_relative_path(value):
+    if not isinstance(value, str) or not value.strip():
+        return False
+    path = PureWindowsPath(value)
+    return bool(path.parts) and not path.anchor and '..' not in path.parts and all(
+        ':' not in part and not part.endswith(('.', ' ')) and not PureWindowsPath(part).is_reserved()
+        for part in path.parts
+    )
+
+
 def get_game_path_by_name(game_query):
     matches = search_catalog(game_query)
     if not matches:
         return
 
-    game_data = matches[0]
-    app_id = game_data.app_id
-    official_name = game_data.name
-
-    # --- STEP 2: Connect to Steam for internal metadata ---
-    client = SteamClient()
-    
+    game = matches[0]
     try:
-        login_result = client.anonymous_login()
-        if login_result != EResult.OK:
-            raise RuntimeError(f'Steam connection failed ({login_result.name}). Please try again later.')
-        product_info = client.get_product_info(apps = [app_id])
-        
-        if not product_info or 'apps' not in product_info:
-            return
+        config = get_public_steam_config(game.app_id)
+    except (requests.RequestException, ValueError) as error:
+        Logger.warning(f'Steam: Public metadata lookup failed: {error}')
+        config = {}
+    exe_rel_path = windows_executable(config)
+    if not exe_rel_path:
+        config = get_steam_client_config(game.app_id)
+        exe_rel_path = windows_executable(config)
+    if not exe_rel_path:
+        raise ValueError(f'No Windows executable metadata found for {game.name}. Enter an executable address.')
 
-        app_config = product_info['apps'][app_id].get('config', {})
-        
-        # Get the folder name
-        install_dir = game_data.install_dir or app_config.get('installdir', official_name)
-        
-        # Get the executable relative path
-        launch_data = app_config.get('launch', {})
-        exe_rel_path = 'unknown.exe'
-        
-        if launch_data:
-            # We take the first available launch option
-            first_launch = list(launch_data.values())[0]
-            exe_rel_path = first_launch.get('executable', '')
-
-        # --- STEP 3: Construct Path ---
-        # Note: We use the relative path provided by Steam (e.g., bin/game.exe)
-        common_folder = (game_data.library / 'steamapps' / 'common'
-                         if game_data.library else steam_common_folders()[0])
-        full_path = os.path.join(common_folder, install_dir, exe_rel_path)
-        
-        return {
-            'official_name': official_name,
-            'app_id': app_id,
-            'install_dir': install_dir,
-            'exe_rel_path': exe_rel_path,
-            'full_path': full_path
-        }
-    except Timeout:
-        raise RuntimeError('Steam did not respond in time. Please try again later.') from None
-    finally :
-        client.disconnect()
-    return
+    install_dir = game.install_dir or config.get('installdir') or game.name
+    if not safe_relative_path(install_dir):
+        raise ValueError('Steam returned an invalid installation directory.')
+    common_folder = (game.library / 'steamapps' / 'common'
+                     if game.library else steam_common_folders()[0])
+    full_path = (common_folder / install_dir / exe_rel_path).resolve()
+    if not full_path.is_relative_to(common_folder.resolve()):
+        raise ValueError('Steam returned an executable outside the detected library.')
+    return {
+        'official_name': game.name,
+        'app_id': game.app_id,
+        'install_dir': install_dir,
+        'exe_rel_path': exe_rel_path,
+        'full_path': str(full_path),
+    }
 
 class DiscordGameQuestCompletionApp(App) :
     

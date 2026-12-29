@@ -142,14 +142,51 @@ class LaunchTests(unittest.TestCase):
         with patch.object(steam_catalog, 'find_library_folders', return_value=[library]):
             with patch.object(steam_catalog.requests, 'get') as request:
                 with patch.object(main, 'SteamClient') as steam:
-                    client = steam.return_value
-                    client.anonymous_login.return_value = main.EResult.OK
-                    client.get_product_info.return_value = {'apps': {123: {'config': {
+                    request.return_value.json.return_value = {'data': {'123': {'config': {
                         'installdir': 'DefaultFolder', 'launch': {'0': {'executable': 'game.exe'}},
                     }}}}
                     result = main.get_game_path_by_name('Example')
-                    request.assert_not_called()
+                    request.assert_called_once_with('https://api.steamcmd.net/v1/info/123', timeout=15)
+                    steam.assert_not_called()
         self.assertEqual(Path(result['full_path']), apps / 'common' / 'ActualFolder' / 'game.exe')
+
+    def test_public_metadata_launches_without_anonymous_login(self):
+        target = self.root / 'ExampleFolder' / 'bin' / 'game.exe'
+        self.app.layout.ids['addr_input'].text = ''
+        self.app.layout.ids['name_input'].text = 'Example'
+        with patch.object(main, 'search_catalog', return_value=[steam_catalog.CatalogEntry(123, 'Example', 'public store')]):
+            with patch.object(main.requests, 'get') as request:
+                request.return_value.json.return_value = {'data': {'123': {'config': {
+                    'installdir': 'ExampleFolder', 'launch': {
+                        '0': {'executable': 'linux/game', 'config': {'oslist': 'linux'}, 'type': 'default'},
+                        '1': {'executable': 'launcher.exe'},
+                        '2': {'executable': 'bin/game.exe', 'config': {'oslist': 'windows'}, 'type': 'default'},
+                    },
+                }}}}
+                with patch.object(main, 'SteamClient') as steam, patch.object(main.subprocess, 'run') as run:
+                    self.app.launch()
+                    self.finish()
+                    steam.assert_not_called()
+                    run.assert_called_once_with([str(target), '5000'], check=True)
+        self.app.show_error.assert_not_called()
+        self.assertFalse(target.exists())
+
+    def test_public_metadata_failure_falls_back_to_steam_client(self):
+        with patch.object(main, 'search_catalog', return_value=[steam_catalog.CatalogEntry(123, 'Example', 'public store')]):
+            with patch.object(main.requests, 'get', side_effect=main.requests.Timeout):
+                with patch.object(main, 'SteamClient') as steam:
+                    client = steam.return_value
+                    client.anonymous_login.return_value = main.EResult.OK
+                    client.get_product_info.return_value = {'apps': {123: {'config': {
+                        'installdir': 'ExampleFolder', 'launch': {'0': {'executable': 'game.exe'}},
+                    }}}}
+                    result = main.get_game_path_by_name('Example')
+                    client.disconnect.assert_called_once()
+        self.assertEqual(Path(result['full_path']), self.root / 'ExampleFolder' / 'game.exe')
+
+    def test_unsafe_metadata_paths_rejected(self):
+        for path in ('../game.exe', 'C:/game.exe', '/game.exe', 'game.exe:stream', 'folder/../game.exe'):
+            self.assertIsNone(main.windows_executable({'launch': {'0': {'executable': path}}}))
 
     def test_relative_address_finds_secondary_library(self):
         primary = self.root / 'Primary'

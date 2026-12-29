@@ -11,7 +11,7 @@ Also, make sure you have steam installed on your system. This program may work w
 
 ## Steam catalog and library discovery
 
-The main app automatically searches local Steam game manifests before falling back to the public Steam store catalog. It uses the library and installation folder recorded in a matching manifest, including games on secondary drives, and uses Steam product metadata to locate the executable. Games without a local match use the primary detected Steam library. Relative executable addresses are searched across the detected libraries, while absolute addresses can still be entered directly.
+The main app automatically searches local Steam game manifests before falling back to the public Steam store catalog. It uses the library and installation folder recorded in a matching manifest, including games on secondary drives. To locate the Windows executable, it first queries the independent, public [SteamCMD API](https://www.steamcmd.net/) using the Steam app ID. No Steam account or API key is required for this request. If the public metadata is unavailable or missing a Windows executable, the app falls back to Steam's anonymous product-info connection. Games without a local match use the primary detected Steam library. Relative executable addresses are searched across the detected libraries, while absolute addresses can still be entered directly.
 
 Run `python steam_libraries.py` from a Python environment with `vdf` installed to list the local Steam installation and available library roots. The utility checks Windows registry entries and standard installation directories, then reads Steam's library configuration. It performs local, read-only discovery.
 
